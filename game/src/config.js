@@ -22,9 +22,29 @@ export const TOOLS = [
   { id: 'beam', key: '4', name: 'Beam', hint: 'Drag to lay a beam; ends weld to parts' },
   { id: 'rope', key: '5', name: 'Rope', hint: 'Drag to string a rope' },
   { id: 'wheel', key: '6', name: 'Wheel', hint: 'Click for a wheel; hold D to drive' },
+  { id: 'rocket', key: 'k', name: 'Rocket', hint: 'Click a body to strap on a rocket' },
   { id: 'bomb', key: '7', name: 'Bomb', hint: 'Click to plant, click again to boom' },
   { id: 'cannon', key: '8', name: 'Cannon', hint: 'Aim with the mouse, click to fire' },
+  { id: 'sand', key: '0', name: 'Sand', hint: 'Hold to pour sand; it piles and buries' },
+  { id: 'water', key: 'q', name: 'Water', hint: 'Hold to pour water; things float in it' },
+  { id: 'fire', key: 'f', name: 'Fire', hint: 'Hold to spray fire; wood catches and burns' },
+  { id: 'magnet', key: 'b', name: 'Magnet', hint: 'Hold to pull every loose body toward the cursor' },
   { id: 'erase', key: '9', name: 'Erase', hint: 'Click or drag to remove parts' },
+];
+
+// The element grid: a cellular layer under the rigid bodies. Sand falls and
+// piles, water flows and floats things, fire burns wood and boils water.
+export const CELL = 4;
+export const PW = VIEW.width / CELL;
+export const PH = VIEW.height / CELL;
+export const MAT = { SAND: 1, WATER: 2, FIRE: 3, SMOKE: 4, STEAM: 5 };
+
+export const SCENES = [
+  { id: 'starter', name: 'Starter' },
+  { id: 'castle', name: 'Castle' },
+  { id: 'pyramid', name: 'Pyramid' },
+  { id: 'dominoes', name: 'Dominoes' },
+  { id: 'bridge', name: 'Bridge' },
 ];
 
 export const PALETTE = {
@@ -45,6 +65,10 @@ export const PALETTE = {
   rope: '#e8dcc0',
   star: '#ffd23f',
   bomb: '#2b2f38',
+  sand: '#dcb26a',
+  water: '#2e6ed2',
+  fire: '#fb8500',
+  magnet: '#c86bfa',
   uiPanel: 'rgba(20, 28, 40, 0.82)',
   uiText: '#f4f1e6',
   uiAccent: '#ffd23f',

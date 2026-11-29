@@ -19,6 +19,7 @@ export function makeCircle(x, y, r, opts = {}) {
     restitution: opts.restitution ?? 0.55, friction: opts.friction ?? 0.4,
     static: !!opts.static, kind: opts.kind ?? 'ball',
     color: opts.color ?? '#e4572e', dead: false, born: 0,
+    asleep: false, sleepTime: 0,
     userData: opts.userData ?? null,
   };
 }
@@ -34,6 +35,7 @@ export function makeBox(x, y, w, h, angle = 0, opts = {}) {
     restitution: opts.restitution ?? 0.15, friction: opts.friction ?? 0.6,
     static: !!opts.static, kind: opts.kind ?? 'box',
     color: opts.color ?? '#d9a441', dead: false, born: 0,
+    asleep: false, sleepTime: 0,
     userData: opts.userData ?? null,
   };
 }
@@ -390,15 +392,39 @@ function solveContacts(contacts, onImpact) {
   }
 }
 
-/**
- * Advance the world one fixed step. `bodies` and `joints` are mutated in place.
- * `opts`: { gravity, wind, drive, grab, onImpact }.
- */
-export function stepPhysics(bodies, joints, dt, opts = {}) {
+/** Sleeping: a body at rest long enough stops integrating and lends the
+ * solver a zero inverse mass, so a tall stack becomes truly still instead
+ * of forever micro-correcting. Anything fast touching it wakes it. */
+function swapOut(b) {
+  if (b._im !== undefined) { b.invMass = b._im; b.invI = b._iI; b._im = undefined; b._iI = undefined; }
+}
+export function wakeBody(b) {
+  if (!b.asleep) return;
+  b.asleep = false;
+  b.sleepTime = 0;
+  swapOut(b);
+}
+
+/** Tall thin boxes (dominoes) get special sleep treatment: how far the body
+ * is rotated away from a stable axis alignment (0 = upright or flat). */
+function offAxisLean(b) {
+  const lean = Math.abs(b.angle) % (Math.PI / 2);
+  return Math.min(lean, Math.PI / 2 - lean);
+}
+function isTallBox(b) {
+  return b.shape === 'box' && b.h > 2.2 * b.w;
+}
+
+function stepOnce(bodies, joints, dt, opts = {}) {
   const g = opts.gravity ?? 1500;
   const wind = opts.wind ?? 0;
   for (const b of bodies) {
     if (b.static || b.dead) continue;
+    if (b.asleep) {
+      // A driven wheel is the one sleeper allowed to wake itself.
+      if (b.kind === 'wheel' && opts.drive) wakeBody(b);
+      else continue;
+    }
     b.vy += g * dt;
     b.vx += wind * dt;
     if (b.kind === 'wheel' && opts.drive) b.av += (opts.driveDir ?? 1) * 14 * dt * 60 * 0.016;
@@ -414,6 +440,10 @@ export function stepPhysics(bodies, joints, dt, opts = {}) {
     if (b.y > 700) { b.y = 700; if (b.vy > 0) b.vy = 0; }
   }
   if (opts.grab) applyGrab(opts.grab, dt);
+  // Sleepers lend the solver a zero inverse mass while they rest.
+  for (const b of bodies) {
+    if (b.asleep && !b.dead) { b._im = b.invMass; b._iI = b.invI; b.invMass = 0; b.invI = 0; }
+  }
   // Contacts first, then joints: the joint solver then sees the
   // contact-corrected positions instead of fighting the previous step's
   // positional push (that ping-pong pumped energy into stacked towers
@@ -427,7 +457,22 @@ export function stepPhysics(bodies, joints, dt, opts = {}) {
       const b = bodies[j];
       if (b.dead) continue;
       if (a.static && b.static) continue;
+      if (a.invMass === 0 && b.invMass === 0) continue;
       if (!overlap(bounds[i], bounds[j])) continue;
+      // A fast body striking a sleeper wakes it before the solve. Spin
+      // counts: a tipping domino's centre barely moves while its top —
+      // the part that lands on its neighbour — is travelling fast.
+      if (a.asleep !== b.asleep) {
+        const awake = a.asleep ? b : a;
+        const sleeper = a.asleep ? a : b;
+        const speed = Math.hypot(awake.vx, awake.vy) + Math.abs(awake.av) * 36;
+        if (speed > 130) wakeBody(sleeper);
+        // A tall body caught mid-topple and draped over a sleeping tall
+        // neighbour is a toppling load, not a stacking one: wake the
+        // sleeper, or a domino run freezes against it like a wall. The
+        // push is far too slow to trip the speed check above.
+        else if (isTallBox(awake) && isTallBox(sleeper) && offAxisLean(awake) > 0.12) wakeBody(sleeper);
+      }
       if (a.shape === SHAPE_CIRCLE && b.shape === SHAPE_CIRCLE) collideCircleCircle(a, b, contacts);
       else if (a.shape === SHAPE_CIRCLE) collideCircleBox(a, b, contacts);
       else if (b.shape === SHAPE_CIRCLE) collideCircleBox(b, a, contacts);
@@ -435,6 +480,12 @@ export function stepPhysics(bodies, joints, dt, opts = {}) {
     }
   }
   solveContacts(contacts, opts.onImpact);
+  // A joint whose partner is racing away wakes its sleeper before the solve.
+  for (const j of joints) {
+    if (j.dead || j.a.asleep === j.b.asleep) continue;
+    const awake = j.a.asleep ? j.b : j.a;
+    if (Math.hypot(awake.vx, awake.vy) > 130) wakeBody(j.a.asleep ? j.a : j.b);
+  }
   solveJoints(joints);
   solveJointVelocities(joints);
   // Resting snap: a slow body that is touching something has its residual
@@ -446,20 +497,49 @@ export function stepPhysics(bodies, joints, dt, opts = {}) {
   const touching = new Set();
   for (const c of contacts) { touching.add(c.a.id); touching.add(c.b.id); }
   for (const b of bodies) {
-    if (b.static || b.dead || !touching.has(b.id)) continue;
+    if (b.static || b.dead) continue;
+    if (!touching.has(b.id)) { b.sleepTime = 0; continue; }
     // Stars are exempt: a star knocked slowly off its perch must keep
     // rolling until it is clear of the platform, or the challenge stalls.
+    // Rocketed bodies are exempt too: their thrust builds up from rest a
+    // few px/s per step, and zeroing it here would pin them to the ground.
     if (b.kind === 'star') continue;
+    if (b.userData && b.userData.noSleep) continue;
+    // A tall box caught mid-topple is exempt too: past its balance point a
+    // domino's fall starts slower than the snap thresholds, and zeroing it
+    // here freezes the whole run in a leaning pose. Flat or upright tall
+    // boxes (offAxis ~ 0) still rest and sleep normally.
+    if (isTallBox(b) && offAxisLean(b) > 0.12) { b.sleepTime = 0; continue; }
     if (Math.hypot(b.vx, b.vy) < 25 && Math.abs(b.av) < 0.25) {
       b.vx = 0; b.vy = 0; b.av = 0;
+      // Sustained rest becomes sleep: the next steps skip this body and
+      // the solver leans on it like static ground.
+      b.sleepTime = (b.sleepTime ?? 0) + dt;
+      if (b.sleepTime > 0.6) b.asleep = true;
+    } else {
+      b.sleepTime = 0;
     }
   }
+  for (const b of bodies) if (b.asleep) swapOut(b);
+}
+
+/**
+ * Advance the world one fixed step, as two half-steps: the extra pass is
+ * what lets stiff stacks and fast cannonballs share a world without the
+ * solver having to choose between them. `bodies` and `joints` are mutated
+ * in place. `opts`: { gravity, wind, drive, grab, onImpact }.
+ */
+export function stepPhysics(bodies, joints, dt, opts = {}) {
+  const half = dt / 2;
+  stepOnce(bodies, joints, half, opts);
+  stepOnce(bodies, joints, half, opts);
 }
 
 /** A soft spring from a grabbed body toward the pointer. */
 function applyGrab(grab, dt) {
   const b = grab.body;
   if (!b || b.dead || b.static) return;
+  wakeBody(b);
   const k = 0.09;
   const tx = (grab.x - b.x) * k, ty = (grab.y - b.y) * k;
   b.vx += (tx - b.vx * 0.12) * dt * 60;

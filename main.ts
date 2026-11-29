@@ -2,10 +2,14 @@
 // best-physics-sandbox-game-20261129-0300 competition on make.fun.
 //
 // What it is: a custom 2D physics engine written from scratch (no physics
-// library), with 9 sandbox tools — spawn shapes, weld beams, tie ropes,
-// drive wheels, and more — plus switchable gravity modes (normal, low,
-// zero, and reversed) and a star challenge that asks the player to guide
-// a ball into a goal using the tools at hand.
+// library; substeps and sleeping bodies keep tall stacks rock still),
+// with 14 sandbox tools — spawn shapes, weld beams, tie ropes, drive
+// wheels, strap on rockets, bend the world with a magnet — plus a live
+// element layer (pour sand, water that floats things, fire that chars
+// and burns wood, smoke and steam), switchable gravity modes (normal,
+// low, zero, and reversed), five demo scenes (Starter, Castle, Pyramid,
+// Dominoes, Bridge) and a star challenge: knock all five gold stars off
+// their perches with whatever you build.
 //
 // What this file hands in: it copies game/ (the static game: index.html
 // plus ES modules under src/) and screenshots/ (3 JPGs, the first by name

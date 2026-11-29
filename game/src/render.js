@@ -2,15 +2,15 @@
 // particles, the HUD, the build toolbar and the title/pause/result screens.
 // Pure drawing: it never changes the world.
 
-import { GRAVITY_MODES, PALETTE, TOOLS, VIEW } from './config.js';
+import { CELL, GRAVITY_MODES, GROUND_Y, MAT, PALETTE, PH, PW, SCENES, TOOLS, VIEW } from './config.js';
 import { CANNON, cannonSolution } from './world.js';
-import { boxCorners } from './physics.js';
+import { boxCorners, localToWorld } from './physics.js';
 import { makeRng } from './random.js';
 
 const TOOLBAR_Y = 668;
-const TOOL_W = 92;
+const TOOL_GAP = 4;
+const TOOL_W = Math.floor((VIEW.width - 32 - (TOOLS.length - 1) * TOOL_GAP) / TOOLS.length);
 const TOOL_H = 40;
-const TOOL_GAP = 8;
 
 export function toolbarLayout() {
   const total = TOOLS.length * TOOL_W + (TOOLS.length - 1) * TOOL_GAP;
@@ -22,13 +22,23 @@ export function toolbarLayout() {
 }
 
 export function topButtonLayout() {
-  const labels = ['Pause', 'Reset', 'Clear', 'Gravity', 'Wind', 'Sound'];
-  const w = 74, h = 30, gap = 8;
-  const x0 = VIEW.width - 12 - labels.length * w - (labels.length - 1) * gap;
-  return labels.map((label, i) => ({
-    id: label.toLowerCase(), label,
-    x: x0 + i * (w + gap), y: 10, w, h,
-  }));
+  const defs = [
+    { id: 'scene', label: 'Scene', w: 122 },
+    { id: 'pause', label: 'Pause', w: 74 },
+    { id: 'reset', label: 'Reset', w: 74 },
+    { id: 'clear', label: 'Clear', w: 74 },
+    { id: 'gravity', label: 'Gravity', w: 74 },
+    { id: 'wind', label: 'Wind', w: 74 },
+    { id: 'sound', label: 'Sound', w: 74 },
+  ];
+  const h = 30, gap = 8;
+  const total = defs.reduce((s, d) => s + d.w, 0) + (defs.length - 1) * gap;
+  let x = VIEW.width - 12 - total;
+  return defs.map((d) => {
+    const r = { id: d.id, label: d.label, x, y: 10, w: d.w, h };
+    x += d.w + gap;
+    return r;
+  });
 }
 
 const speckles = (() => {
@@ -112,6 +122,46 @@ function drawBackground(ctx, world) {
   }
 }
 
+// The element layer is painted through a small offscreen canvas, one pixel
+// per cell, then scaled up: cheap, and the scaling softens water and fire.
+const cellCanvas = document.createElement('canvas');
+cellCanvas.width = PW;
+cellCanvas.height = PH;
+const cellCtx = cellCanvas.getContext('2d');
+const cellImage = cellCtx.createImageData(PW, PH);
+const cellShade = (() => {
+  const rng = makeRng(99);
+  const a = new Uint8Array(PW * PH);
+  for (let i = 0; i < a.length; i++) a[i] = Math.floor(rng() * 26);
+  return a;
+})();
+
+function drawCells(ctx, world) {
+  const data = cellImage.data;
+  const { cells, cellLife } = world;
+  let any = false;
+  for (let i = 0; i < cells.length; i++) {
+    const m = cells[i];
+    const o = i * 4;
+    if (m === 0) { data[o + 3] = 0; continue; }
+    any = true;
+    const v = cellShade[i];
+    if (m === MAT.SAND) { data[o] = 224 - v; data[o + 1] = 182 - v; data[o + 2] = 106 - (v >> 1); data[o + 3] = 255; }
+    else if (m === MAT.WATER) { data[o] = 42 + (v >> 1); data[o + 1] = 110 + (v >> 1); data[o + 2] = 216; data[o + 3] = 170; }
+    else if (m === MAT.FIRE) {
+      const l = cellLife[i];
+      if (l > 42) { data[o] = 255; data[o + 1] = 212; data[o + 2] = 66; }
+      else if (l > 20) { data[o] = 251; data[o + 1] = 133; data[o + 2] = 0; }
+      else { data[o] = 219; data[o + 1] = 47; data[o + 2] = 2; }
+      data[o + 3] = 255;
+    } else if (m === MAT.SMOKE) { data[o] = 88; data[o + 1] = 88; data[o + 2] = 94; data[o + 3] = Math.min(150, cellLife[i] * 2); }
+    else { data[o] = 228; data[o + 1] = 236; data[o + 2] = 244; data[o + 3] = Math.min(140, cellLife[i] * 2); }
+  }
+  if (!any) return;
+  cellCtx.putImageData(cellImage, 0, 0);
+  ctx.drawImage(cellCanvas, 0, 0, VIEW.width, VIEW.height);
+}
+
 function drawStar(ctx, x, y, r, rot = -Math.PI / 2) {
   ctx.beginPath();
   for (let i = 0; i < 10; i++) {
@@ -179,6 +229,8 @@ function drawBody(ctx, b, world) {
     } else if (b.kind === 'beam') {
       ctx.fillStyle = b.color;
       ctx.fillRect(-hw, -hh, b.w, b.h);
+      ctx.fillStyle = 'rgba(255,255,255,0.14)';
+      ctx.fillRect(-hw, -hh, b.w, 3);
       ctx.strokeStyle = PALETTE.woodDark; ctx.lineWidth = 2;
       ctx.strokeRect(-hw, -hh, b.w, b.h);
       ctx.strokeStyle = 'rgba(0,0,0,0.22)'; ctx.lineWidth = 1;
@@ -198,6 +250,10 @@ function drawBody(ctx, b, world) {
     } else {
       ctx.fillStyle = b.color;
       ctx.fillRect(-hw, -hh, b.w, b.h);
+      ctx.fillStyle = 'rgba(255,255,255,0.13)';
+      ctx.fillRect(-hw, -hh, b.w, 6);
+      ctx.fillStyle = 'rgba(0,0,0,0.10)';
+      ctx.fillRect(-hw, hh - 6, b.w, 6);
       ctx.strokeStyle = 'rgba(0,0,0,0.3)'; ctx.lineWidth = 2;
       ctx.strokeRect(-hw, -hh, b.w, b.h);
       ctx.strokeStyle = 'rgba(0,0,0,0.18)'; ctx.lineWidth = 1.5;
@@ -205,6 +261,17 @@ function drawBody(ctx, b, world) {
       ctx.moveTo(-hw, -hh); ctx.lineTo(hw, hh);
       ctx.moveTo(hw, -hh); ctx.lineTo(-hw, hh);
       ctx.stroke();
+    }
+    // Charring: a burning wooden body darkens toward charcoal, then glows.
+    const burn = b.userData && typeof b.userData.burn === 'number' ? b.userData.burn : 0;
+    if (burn > 0.03 && (b.kind === 'box' || b.kind === 'beam')) {
+      ctx.fillStyle = `rgba(26, 15, 8, ${(burn * 0.72).toFixed(3)})`;
+      ctx.fillRect(-hw, -hh, b.w, b.h);
+      if (burn > 0.35) {
+        ctx.strokeStyle = `rgba(251, 133, 0, ${0.45 + 0.3 * Math.sin(world.time * 17 + b.id)})`;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(-hw + 1, -hh + 1, b.w - 2, b.h - 2);
+      }
     }
   }
   ctx.restore();
@@ -284,6 +351,47 @@ function drawToolIcon(ctx, id, cx, cy) {
     ctx.beginPath(); ctx.arc(-6, 4, 6, 0, Math.PI * 2); ctx.fill();
     ctx.save(); ctx.translate(-2, 0); ctx.rotate(-0.6);
     ctx.fillRect(0, -3, 16, 6); ctx.restore();
+  } else if (id === 'rocket') {
+    ctx.beginPath();
+    ctx.moveTo(0, -11); ctx.lineTo(5, 2); ctx.lineTo(-5, 2); ctx.closePath(); ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-5, 2); ctx.lineTo(-10, 9); ctx.lineTo(-3, 8); ctx.closePath(); ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(5, 2); ctx.lineTo(10, 9); ctx.lineTo(3, 8); ctx.closePath(); ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-3, 9); ctx.lineTo(0, 14); ctx.lineTo(3, 9); ctx.closePath();
+    ctx.stroke();
+  } else if (id === 'sand') {
+    ctx.beginPath();
+    ctx.moveTo(-11, 9); ctx.lineTo(0, -8); ctx.lineTo(11, 9); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.arc(-4, -12, 1.8, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(3, -13, 1.8, 0, Math.PI * 2); ctx.fill();
+  } else if (id === 'water') {
+    ctx.beginPath();
+    ctx.moveTo(0, -12);
+    ctx.quadraticCurveTo(8, 0, 8, 5);
+    ctx.quadraticCurveTo(8, 11, 0, 11);
+    ctx.quadraticCurveTo(-8, 11, -8, 5);
+    ctx.quadraticCurveTo(-8, 0, 0, -12);
+    ctx.fill();
+  } else if (id === 'fire') {
+    ctx.beginPath();
+    ctx.moveTo(0, -13);
+    ctx.quadraticCurveTo(9, -2, 7, 6);
+    ctx.quadraticCurveTo(5, 12, 0, 12);
+    ctx.quadraticCurveTo(-6, 12, -7, 5);
+    ctx.quadraticCurveTo(-8, -3, -3, -6);
+    ctx.quadraticCurveTo(-2, -2, 0, -4);
+    ctx.quadraticCurveTo(2, -7, 0, -13);
+    ctx.fill();
+  } else if (id === 'magnet') {
+    ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.arc(0, -1, 8, Math.PI, 0); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-8, -1); ctx.lineTo(-8, 8); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(8, -1); ctx.lineTo(8, 8); ctx.stroke();
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(-11, 8); ctx.lineTo(-5, 8); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(5, 8); ctx.lineTo(11, 8); ctx.stroke();
   } else if (id === 'erase') {
     ctx.save(); ctx.rotate(0.6);
     ctx.fillRect(-8, -5, 16, 10); ctx.restore();
@@ -300,14 +408,14 @@ function drawToolbar(ctx, ui) {
     ctx.fillStyle = active ? PALETTE.uiAccent : 'rgba(255,255,255,0.10)';
     roundRect(ctx, btn.x, btn.y, btn.w, btn.h, 8); ctx.fill();
     if (active) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; roundRect(ctx, btn.x, btn.y, btn.w, btn.h, 8); ctx.stroke(); }
-    drawToolIcon(ctx, btn.id, btn.x + 18, btn.y + btn.h / 2);
+    drawToolIcon(ctx, btn.id, btn.x + 15, btn.y + btn.h / 2);
     ctx.fillStyle = active ? '#1c2433' : PALETTE.uiText;
-    ctx.font = 'bold 13px system-ui, sans-serif';
+    ctx.font = 'bold 11px system-ui, sans-serif';
     ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-    ctx.fillText(btn.name, btn.x + 32, btn.y + btn.h / 2 - 6);
+    ctx.fillText(btn.name, btn.x + 26, btn.y + btn.h / 2 - 6);
     ctx.fillStyle = active ? '#1c2433' : 'rgba(244,241,230,0.6)';
-    ctx.font = '10px system-ui, sans-serif';
-    ctx.fillText(`[${btn.key}]`, btn.x + 32, btn.y + btn.h / 2 + 9);
+    ctx.font = '9px system-ui, sans-serif';
+    ctx.fillText(`[${btn.key}]`, btn.x + 26, btn.y + btn.h / 2 + 8);
   }
 }
 
@@ -324,7 +432,9 @@ function drawHud(ctx, world, ui) {
   const stars = '★'.repeat(world.starsGot) + '☆'.repeat(world.stars.length - world.starsGot);
   ctx.fillText(`${stars}  ${world.starsGot}/${world.stars.length} stars`, 22, 62);
   ctx.fillStyle = PALETTE.uiText;
-  ctx.fillText(`Tower best: ${world.bestHeight.toFixed(1)} m   •   ${Math.round(world.time)}s`, 22, 80);
+  let parts = 0;
+  for (const b of world.bodies) if (!b.static && !b.dead) parts++;
+  ctx.fillText(`Tower best: ${world.bestHeight.toFixed(1)} m   •   ${parts} parts   •   ${Math.round(world.time)}s`, 22, 80);
   // Right: buttons.
   for (const btn of topButtonLayout()) {
     ctx.fillStyle = PALETTE.uiPanel;
@@ -333,6 +443,7 @@ function drawHud(ctx, world, ui) {
     ctx.font = 'bold 12px system-ui, sans-serif';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     let label = btn.label;
+    if (btn.id === 'scene') label = `Scene: ${SCENES[world.sceneIndex].name}`;
     if (btn.id === 'gravity') label = `Grav: ${GRAVITY_MODES[world.gravityIndex].name}`;
     if (btn.id === 'wind') label = world.windOn ? 'Wind: ON' : 'Wind: off';
     if (btn.id === 'sound') label = ui.muted ? 'Sound: off' : 'Sound: on';
@@ -341,7 +452,7 @@ function drawHud(ctx, world, ui) {
   }
   // Hint line under the toolbar area, on its own pill so it reads over the ground.
   const tool = TOOLS.find((t) => t.id === ui.tool);
-  const hint = `${tool.name}: ${tool.hint}    •    Space pause   •   G gravity   •   W wind   •   D drive wheels   •   R reset   •   C clear all`;
+  const hint = `${tool.name}: ${tool.hint}    •    Space pause   •   G gravity   •   W wind   •   N next scene   •   D drive wheels   •   R reset   •   C clear all`;
   ctx.font = '12px system-ui, sans-serif';
   const hintW = ctx.measureText(hint).width;
   ctx.fillStyle = 'rgba(20,28,40,0.65)';
@@ -418,13 +529,69 @@ export function drawScene(ctx, world, ui) {
     ctx.translate(Math.sin(world.time * 91) * s * 0.5, Math.cos(world.time * 83) * s * 0.5);
   }
   drawBackground(ctx, world);
+  drawCells(ctx, world);
   drawCannon(ctx, world, ui.mouseX, ui.mouseY);
   drawJoints(ctx, world);
+  // Soft ground shadows: they anchor every part to the floor.
+  ctx.fillStyle = '#141c2a';
+  for (const b of world.bodies) {
+    if (b.dead || b.static) continue;
+    const hgt = Math.max(0, GROUND_Y - b.y);
+    const wdt = (b.shape === 'circle' ? b.r * 2 : Math.max(b.w, b.h)) * (1 - Math.min(0.35, hgt * 0.0006));
+    ctx.globalAlpha = Math.max(0.05, 0.30 - hgt * 0.00045);
+    ctx.beginPath(); ctx.ellipse(b.x, GROUND_Y + 6, wdt / 2, 7, 0, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
   for (const b of world.bodies) {
     if (b.dead || b.kind === 'ground' || b.kind === 'wall') continue;
     drawBody(ctx, b, world);
   }
+  // Rockets ride on their bodies, flame out the tail.
+  for (const r of world.rockets) {
+    const b = r.body;
+    if (b.dead) continue;
+    const tail = localToWorld(b, r.lx, r.ly);
+    const ux = Math.sin(b.angle), uy = -Math.cos(b.angle);
+    const px = Math.cos(b.angle), py = Math.sin(b.angle);
+    const tipX = tail.x + ux * 26, tipY = tail.y + uy * 26;
+    ctx.fillStyle = '#d7dde8';
+    ctx.beginPath();
+    ctx.moveTo(tipX, tipY);
+    ctx.lineTo(tail.x + px * 8, tail.y + py * 8);
+    ctx.lineTo(tail.x - px * 8, tail.y - py * 8);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#e4572e';
+    ctx.beginPath();
+    ctx.moveTo(tail.x + px * 8, tail.y + py * 8);
+    ctx.lineTo(tail.x + ux * 12, tail.y + uy * 12);
+    ctx.lineTo(tail.x - px * 8, tail.y - py * 8);
+    ctx.closePath(); ctx.fill();
+    const fl = 12 + 7 * Math.sin(world.time * 43 + b.id * 3);
+    ctx.fillStyle = '#ffb703';
+    ctx.beginPath();
+    ctx.moveTo(tail.x + px * 5, tail.y + py * 5);
+    ctx.lineTo(tail.x - ux * fl, tail.y - uy * fl);
+    ctx.lineTo(tail.x - px * 5, tail.y - py * 5);
+    ctx.closePath(); ctx.fill();
+  }
+  // The magnet's field, while it is held.
+  if (world.magnet.on) {
+    ctx.strokeStyle = PALETTE.magnet;
+    for (let i = 0; i < 3; i++) {
+      const rr = 34 + i * 30 + Math.sin(world.time * 6 + i) * 5;
+      ctx.globalAlpha = 0.5 - i * 0.13;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.arc(world.magnet.x, world.magnet.y, rr, 0, Math.PI * 2); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
   drawParticles(ctx, world);
+  // A gentle vignette to finish the frame.
+  const vg = ctx.createRadialGradient(640, 350, 430, 640, 350, 920);
+  vg.addColorStop(0, 'rgba(10,16,28,0)');
+  vg.addColorStop(1, 'rgba(10,16,28,0.20)');
+  ctx.fillStyle = vg;
+  ctx.fillRect(0, 0, VIEW.width, VIEW.height);
   // Drag preview for beam / rope.
   if (ui.dragStart && (ui.tool === 'beam' || ui.tool === 'rope')) {
     ctx.strokeStyle = 'rgba(255,255,255,0.9)';
@@ -445,10 +612,12 @@ export function drawScene(ctx, world, ui) {
   drawBanner(ctx, world);
   if (ui.screen === 'title') {
     drawOverlay(ctx, 'TUMBLEWORKS', [
-      'Build it. Break it. Launch it.',
+      'Build it. Break it. Burn it. Launch it.',
       'Stack crates, weld beams, string ropes — knock all 5 stars off their perches',
-      'with balls, the cannon and a well-placed bomb.',
-      'Click a tool below, or press 1–9.  Click to start!',
+      'with balls, the cannon, rockets and a well-placed bomb.',
+      'Pour sand and water, set wood alight, bend the world with the magnet,',
+      'and tour the Castle, Pyramid, Dominoes and Bridge scenes.',
+      'Click a tool below, or press its key.  Click to start!',
     ], PALETTE.uiAccent);
   } else if (ui.screen === 'over') {
     drawOverlay(ctx, 'CHALLENGE COMPLETE!', [

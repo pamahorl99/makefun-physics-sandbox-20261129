@@ -39,5 +39,11 @@ export function createAudio() {
     tone(50, 0.6, 'sine', 0.28, 28);
   };
   audio.click = function click() { tone(660, 0.05, 'square', 0.06); };
+  audio.rocket = function rocket() {
+    tone(140, 0.45, 'sawtooth', 0.16, 46);
+    tone(90, 0.5, 'square', 0.08, 38);
+  };
+  audio.sizzle = function sizzle() { tone(2400, 0.16, 'sawtooth', 0.035, 900); };
+  audio.splash = function splash() { tone(320, 0.18, 'sine', 0.10, 85); };
   return audio;
 }

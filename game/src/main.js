@@ -3,10 +3,10 @@
 // for the entry's screenshots. Physics lives in physics.js, the rules in
 // world.js, drawing in render.js.
 
-import { GRAVITY_MODES, STEP, TOOLS, VIEW } from './config.js';
+import { GRAVITY_MODES, MAT, SCENES, STEP, TOOLS, VIEW } from './config.js';
 import { createInput } from './input.js';
 import { createAudio } from './audio.js';
-import { createWorld, CANNON, bodyAt, clearDynamic, detonate, eraseAt, fireCannon, resetWorld, spawnBall, spawnBeam, spawnBomb, spawnBox, spawnRope, spawnWheel, updateScoring } from './world.js';
+import { createWorld, CANNON, bodyAt, clearDynamic, detonate, eraseAt, fireCannon, loadScene, pourMaterial, resetWorld, spawnBall, spawnBeam, spawnBomb, spawnBox, spawnRocket, spawnRope, spawnWheel, updateScoring } from './world.js';
 import { drawScene, toolbarLayout, topButtonLayout } from './render.js';
 import { stageShot } from './shots.js';
 import { stepPhysics } from './physics.js';
@@ -31,8 +31,16 @@ const ui = {
   dragStart: null,
   grabBody: null,
   grab: null,
+  pouring: false,
   lastClickAt: 0,
 };
+
+function cycleScene() {
+  loadScene(world, (world.sceneIndex + 1) % SCENES.length);
+  ui.screen = 'play';
+  ui.paused = false;
+  ui.grabBody = null; ui.grab = null;
+}
 
 let staged = null;
 if (shotName) {
@@ -68,6 +76,7 @@ function handleClick(x, y) {
   for (const btn of topButtonLayout()) {
     if (inRect(x, y, btn)) {
       if (btn.id === 'pause') ui.paused = !ui.paused;
+      else if (btn.id === 'scene') cycleScene();
       else if (btn.id === 'reset') { resetWorld(world, world.seed); ui.screen = 'play'; }
       else if (btn.id === 'clear') { clearDynamic(world); ui.screen = 'play'; }
       else if (btn.id === 'gravity') world.gravityIndex = (world.gravityIndex + 1) % GRAVITY_MODES.length;
@@ -78,6 +87,12 @@ function handleClick(x, y) {
     }
   }
   return false;
+}
+
+function pourAt(x, y) {
+  if (ui.tool === 'sand') pourMaterial(world, x, y, MAT.SAND, 13, 0.85);
+  else if (ui.tool === 'water') pourMaterial(world, x, y, MAT.WATER, 14, 0.8);
+  else if (ui.tool === 'fire') pourMaterial(world, x, y, MAT.FIRE, 11, 0.8);
 }
 
 function toolDown(x, y) {
@@ -94,6 +109,16 @@ function toolDown(x, y) {
   else if (ui.tool === 'box') { spawnBox(world, x, y); audio.pop(); }
   else if (ui.tool === 'wheel') { spawnWheel(world, x, y); audio.pop(); }
   else if (ui.tool === 'cannon') { fireCannon(world, x, y); audio.pop(); }
+  else if (ui.tool === 'rocket') {
+    const b = bodyAt(world, x, y);
+    if (b && spawnRocket(world, b)) audio.rocket();
+    else audio.click();
+  }
+  else if (ui.tool === 'sand' || ui.tool === 'water' || ui.tool === 'fire') {
+    ui.pouring = true;
+    pourAt(x, y);
+    if (ui.tool === 'fire') audio.sizzle();
+  }
   else if (ui.tool === 'bomb') {
     const existing = bodyAt(world, x, y);
     if (existing && existing.kind === 'bomb') { detonate(world, existing); audio.boom(); }
@@ -102,6 +127,7 @@ function toolDown(x, y) {
 }
 
 function toolUp(x, y) {
+  ui.pouring = false;
   if (!ui.dragStart) return;
   const sx = ui.dragStart.x, sy = ui.dragStart.y;
   const moved = Math.hypot(x - sx, y - sy);
@@ -114,6 +140,7 @@ function toolUp(x, y) {
 
 function toolMove(x, y) {
   if (ui.grab) { ui.grab.x = x; ui.grab.y = y; }
+  if (ui.pouring && input.mouseDown) pourAt(x, y);
   if (ui.tool === 'erase' && input.mouseDown && input.dragging) eraseAt(world, x, y, 34);
 }
 
@@ -136,6 +163,7 @@ function handleKeys() {
   }
   if (input.wasPressed('escape')) ui.paused = !ui.paused;
   if (input.wasPressed('g')) world.gravityIndex = (world.gravityIndex + 1) % GRAVITY_MODES.length;
+  if (input.wasPressed('n')) cycleScene();
   if (input.wasPressed('w')) world.windOn = !world.windOn;
   if (input.wasPressed('m')) { ui.muted = !ui.muted; audio.muted = ui.muted; }
   if (input.wasPressed('r')) { resetWorld(world, world.seed); ui.screen = 'play'; ui.paused = false; }
@@ -157,6 +185,9 @@ function frame(now) {
   ui.mouseX = input.mouseX;
   ui.mouseY = input.mouseY;
   handleKeys();
+  world.magnet.x = ui.mouseX;
+  world.magnet.y = ui.mouseY;
+  world.magnet.on = ui.tool === 'magnet' && input.mouseDown && !ui.paused && ui.screen === 'play';
   if (!ui.shotMode && !ui.paused && ui.screen !== 'title') {
     acc += dtMs / 1000;
     let n = 0;
@@ -189,7 +220,7 @@ function frame(now) {
   }
   drawScene(ctx, world, ui);
   frames++;
-  const status = `Tumbleworks. Score ${world.score}. ${world.starsGot} of ${world.stars.length} stars. Tower best ${world.bestHeight.toFixed(1)} metres. Tool: ${ui.tool}.`;
+  const status = `Tumbleworks. Score ${world.score}. ${world.starsGot} of ${world.stars.length} stars. Tower best ${world.bestHeight.toFixed(1)} metres. Scene: ${SCENES[world.sceneIndex].name}. Tool: ${ui.tool}.`;
   if (status !== lastStatus) { statusEl.textContent = status; lastStatus = status; }
   input.endFrame();
 }
